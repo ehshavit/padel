@@ -4,11 +4,23 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from curl_cffi import requests as cffi_requests
+
+try:
+    from curl_cffi import requests as cffi_requests
+    _CURL_CFFI_AVAILABLE = True
+except ImportError:
+    cffi_requests = None  # type: ignore[assignment]
+    _CURL_CFFI_AVAILABLE = False
+
+# curl_cffi uses its own bundled libcurl, which does NOT read the Windows system
+# certificate store (even when pip_system_certs is installed for requests).
+# Only use it on non-Windows platforms (e.g. GitHub Actions ubuntu-latest).
+_USE_CURL_CFFI = _CURL_CFFI_AVAILABLE and sys.platform != "win32"
 
 DEFAULT_BASE_URL = "https://book.padelstore.co.il"
 DEFAULT_CLUB_SLUG = "hamacabiahramatgan"
@@ -20,9 +32,24 @@ class PadelClient:
     def __init__(self, base_url: str, club_slug: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.club_slug = club_slug
-        # impersonate="chrome120" produces an authentic TLS fingerprint (JA3/JA4)
-        # that Cloudflare Bot Management trusts, unlike plain Python requests.
-        self.session = cffi_requests.Session(impersonate="chrome120")
+        # Use curl_cffi when available: it produces an authentic Chrome TLS fingerprint
+        # (JA3/JA4) that Cloudflare Bot Management trusts, unlike plain Python requests.
+        # Falls back to requests.Session() when curl_cffi is not installed.
+        if _USE_CURL_CFFI:
+            # Produces an authentic Chrome TLS fingerprint (JA3/JA4) that
+            # Cloudflare Bot Management trusts on Linux/CI runners.
+            self.session = cffi_requests.Session(impersonate="chrome120")
+        else:
+            self.session = requests.Session()
+            self.session.headers.update(
+                {
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/124.0.0.0 Safari/537.36"
+                    ),
+                }
+            )
         self.session.headers.update(
             {
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
