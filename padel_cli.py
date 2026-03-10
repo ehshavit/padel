@@ -114,7 +114,7 @@ class PadelClient:
         return r.json()
 
     def get_available_courts(
-        self,
+            self,
         facility_id: int,
         date: str,
         start_hour: str,
@@ -313,6 +313,82 @@ def print_upcoming_table(items: Iterable[Dict[str, Any]]) -> None:
         print(f"{r[0]:<12} {r[1]:<6} {r[2]:<6} {r[3]:<7} {r[4]}")
 
 
+# ---------------------------------------------------------------------------
+# WhatsApp integration via green-api.com
+# ---------------------------------------------------------------------------
+
+GREEN_API_BASE = "https://api.greenapi.com"
+
+
+class WhatsAppClient:
+    """Thin wrapper around green-api.com REST API for sending WhatsApp polls."""
+
+    def __init__(self, instance_id: str, token: str) -> None:
+        self.instance_id = instance_id
+        self.token = token
+
+    def _url(self, method: str) -> str:
+        return f"{GREEN_API_BASE}/waInstance{self.instance_id}/{method}/{self.token}"
+
+    def get_groups(self) -> List[Dict[str, Any]]:
+        r = requests.get(self._url("getChats"), timeout=30)
+        r.raise_for_status()
+        chats = r.json()
+        return [c for c in chats if str(c.get("id", "")).endswith("@g.us")]
+
+    def send_poll(
+        self,
+        chat_id: str,
+        title: str,
+        options: List[str],
+        multiple_answers: bool = True,
+    ) -> Dict[str, Any]:
+        if not chat_id.endswith("@g.us"):
+            chat_id = f"{chat_id}@g.us"
+        payload = {
+            "chatId": chat_id,
+            "message": title,
+            "options": [{"optionName": o} for o in options[:12]],  # WhatsApp max 12
+            "multipleAnswers": multiple_answers,
+        }
+        r = requests.post(
+            self._url("sendPoll"),
+            json=payload,
+            timeout=30,
+        )
+        r.raise_for_status()
+        return r.json()
+
+
+def _build_poll_options(items: List[Dict[str, Any]]) -> List[str]:
+    """Format reservation items as WhatsApp poll option strings."""
+    options: List[str] = []
+    for it in items:
+        title = str(it.get("desciption_title") or it.get("description_title") or "")
+        body = str(it.get("desciption_body") or it.get("description_body") or "")
+
+        # Prefer the raw body time (e.g. "09:30 PM - 10:30 PM") as-is
+        if title and body:
+            date_match = re.search(r"^(.+?)\s+Court\s+\d+", title)
+            date_str = date_match.group(1).strip() if date_match else title.strip()
+            options.append(f"{date_str} {body}")
+        elif title:
+            options.append(title)
+    return options
+
+
+def print_wa_groups(groups: List[Dict[str, Any]]) -> None:
+    if not groups:
+        print("No WhatsApp groups found.")
+        return
+    print(f"{'ID':<35} NAME")
+    print("-" * 70)
+    for g in groups:
+        gid = str(g.get("id", "")).replace("@g.us", "")
+        name = str(g.get("name") or g.get("chatName") or "(unnamed)")
+        print(f"{gid:<35} {name}")
+
+
 def print_facilities_table(items: Iterable[Dict[str, Any]]) -> None:
     rows = []
     for it in items:
@@ -350,6 +426,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("upcoming", help="Print upcoming reservations")
 
+    wa_groups = sub.add_parser("wa-groups", help="List WhatsApp groups to find your group ID")
+    wa_groups.add_argument("--instance-id", required=False, help="green-api.com instance ID (or GREENAPI_INSTANCE_ID env var)")
+    wa_groups.add_argument("--token", required=False, help="green-api.com API token (or GREENAPI_TOKEN env var)")
+
+    wa_poll = sub.add_parser("wa-poll", help="Send upcoming reservations as a WhatsApp poll")
+    wa_poll.add_argument("--group-id", required=False, help="WhatsApp group ID (digits only, or GREENAPI_GROUP_ID env var)")
+    wa_poll.add_argument("--instance-id", required=False, help="green-api.com instance ID (or GREENAPI_INSTANCE_ID env var)")
+    wa_poll.add_argument("--token", required=False, help="green-api.com API token (or GREENAPI_TOKEN env var)")
+    wa_poll.add_argument("--title", default="Padel", help="Poll title (default: Padel)")
+    wa_poll.add_argument("--dry-run", action="store_true", help="Print poll options without sending")
+
     avail = sub.add_parser("availability", help="Show available courts for a time window")
     avail.add_argument("--date", required=True, help="YYYY-MM-DD")
     avail.add_argument("--start", required=True, help="HH:MM")
@@ -381,6 +468,58 @@ def main() -> int:
     client = PadelClient(base_url=args.base_url, club_slug=args.club_slug)
 
     try:
+        if args.command in ("wa-groups", "wa-poll"):
+            instance_id = (getattr(args, "instance_id", None) or os.environ.get("GREENAPI_INSTANCE_ID") or "").strip()
+            api_token = (getattr(args, "token", None) or os.environ.get("GREENAPI_TOKEN") or "").strip()
+            if not instance_id or not api_token:
+                raise RuntimeError(
+                    "WhatsApp requires a green-api.com account. "
+                    "Provide --instance-id / --token or set "
+                    "GREENAPI_INSTANCE_ID / GREENAPI_TOKEN env vars.\n"
+                    "Sign up free at https://green-api.com, create an instance, "
+                    "and scan the QR code with your WhatsApp."
+                )
+            wa = WhatsAppClient(instance_id=instance_id, token=api_token)
+
+            if args.command == "wa-groups":
+                groups = wa.get_groups()
+                print_wa_groups(groups)
+                return 0
+
+            # wa-poll: fetch reservations then send
+            require_session(client)
+            facility_id, user_id = client.discover_context()
+            raw = client.get_upcoming_activity(facility_id=facility_id, user_id=user_id)
+            candidates = find_candidate_reservations(raw)
+            options = _build_poll_options(candidates)
+            if not options:
+                print("No upcoming reservations to send.")
+                return 0
+
+            print(f"Poll title : {args.title}")
+            print("Poll options:")
+            for i, o in enumerate(options, 1):
+                print(f"  {i}. {o}")
+
+            if args.dry_run:
+                print("\n[dry-run] Poll not sent.")
+                return 0
+
+            group_id = (args.group_id or os.environ.get("GREENAPI_GROUP_ID") or "").strip()
+            if not group_id:
+                raise RuntimeError(
+                    "Provide --group-id or set GREENAPI_GROUP_ID env var. "
+                    "Run 'wa-groups' to find your group ID."
+                )
+
+            result = wa.send_poll(
+                chat_id=group_id,
+                title=args.title,
+                options=options,
+            )
+            print(f"\nPoll sent! id={result.get('idMessage', result)}")
+            return 0
+
         if args.command == "clubs":
             facilities = client.list_facilities()
             query = (args.query or "").strip().lower()
