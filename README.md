@@ -7,7 +7,7 @@ This was built for clubs that route booking through `book.padelstore.co.il` (Pla
 ## 1) Install
 
 ```powershell
-cd C:\Users\eshavit\padel-cli
+cd padel-cli
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
