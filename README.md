@@ -1,10 +1,23 @@
-# Padel CLI (PlayByPoint-based clubs)
+﻿# Padel Automation CLI
 
-Small command-line app that can:
+Automations for PlayByPoint-based padel clubs:
+- Login and session handling
+- Upcoming reservations and availability checks
+- Booking attempts
+- WhatsApp poll publishing
+- Scheduled jobs for weekly poll + auto-book
+- Email invite for new bookings
 
-This was built for clubs that route booking through `book.padelstore.co.il` (PlayByPoint stack), which is what appears behind the `Migrashim+` app.
+## Project structure
 
-## 1) Install
+- `padel/clients.py`: PlayByPoint + WhatsApp API clients
+- `padel/parsing.py`: reservation extraction/normalization logic
+- `padel/jobs.py`: weekly poll and auto-book job logic
+- `padel/mailer.py`: SMTP mail sender
+- `padel/cli.py`: CLI command routing
+- `tests/`: unit tests
+
+## Install
 
 ```powershell
 cd padel-cli
@@ -13,95 +26,122 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-## 2) Login once
+## Login
 
 ```powershell
-python padel_cli.py login --email "you@example.com" --password "your_password"
+python padel_cli.py --base-url "https://app.playbypoint.com" login --email "you@example.com" --password "your_password"
 ```
 
-This stores session cookies in `.session_cookies.json`.
-
-## 3) Find your club slug (recommended first)
+You can also use:
 
 ```powershell
-python padel_cli.py clubs --query rishon
+$env:PADEL_EMAIL="you@example.com"
+$env:PADEL_PASSWORD="your_password"
+python padel_cli.py --base-url "https://app.playbypoint.com" login
 ```
 
-Use the printed `CLUB SLUG` value in `upcoming`, `availability`, and `book` commands.
+## Core commands
 
-## 4) Print upcoming reservations
+Upcoming reservations:
 
 ```powershell
-python padel_cli.py upcoming --club-slug hamacabiahramatgan
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" upcoming
 ```
 
-If your club slug is different, replace `hamacabiahramatgan`.
-
-## 5) Check availability
+Availability:
 
 ```powershell
-python padel_cli.py availability --date 2026-03-12 --start 20:00 --end 21:30 --club-slug hamacabiahramatgan
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" availability --date 2026-03-15 --start 21:30 --end 22:30
 ```
 
-## 6) Book a court
-
-Dry-run first (prints payload/endpoints only):
+Book court manually:
 
 ```powershell
-python padel_cli.py book --date 2026-03-12 --start 20:00 --end 21:30 --court-id 123 --players 4 --dry-run --club-slug hamacabiahramatgan
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" book --date 2026-03-15 --start 21:30 --end 22:30 --court-id 2 --players 4
 ```
 
-Real request:
+## WhatsApp poll
 
-```powershell
-python padel_cli.py book --date 2026-03-12 --start 20:00 --end 21:30 --court-id 123 --players 4 --club-slug hamacabiahramatgan
-```
+This uses [green-api.com](https://green-api.com).
 
-## 7) Send upcoming reservations as a WhatsApp poll
-
-This uses [green-api.com](https://green-api.com) (free tier available) to send a poll to your WhatsApp group — just like the screenshot below.
-
-### First-time setup
-
-1. Sign up at [https://green-api.com](https://green-api.com) and create a new instance.
-2. Scan the QR code with your WhatsApp to link it.
-3. Copy your **Instance ID** and **API Token** from the dashboard.
-
-### Find your group ID
+Find group ID:
 
 ```powershell
 python padel_cli.py wa-groups --instance-id "YOUR_INSTANCE_ID" --token "YOUR_TOKEN"
 ```
 
-Copy the ID (digits only) of the group you want to send the poll to.
-
-### Preview the poll (dry-run)
-
-```powershell
-python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" wa-poll --instance-id "YOUR_INSTANCE_ID" --token "YOUR_TOKEN" --group-id "YOUR_GROUP_ID" --dry-run
-```
-
-### Send the poll
+Send poll from current upcoming reservations:
 
 ```powershell
 python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" wa-poll --instance-id "YOUR_INSTANCE_ID" --token "YOUR_TOKEN" --group-id "YOUR_GROUP_ID"
 ```
 
-You can also use environment variables to avoid typing credentials every time:
+Dry run:
 
 ```powershell
-$env:GREENAPI_INSTANCE_ID="YOUR_INSTANCE_ID"
-$env:GREENAPI_TOKEN="YOUR_TOKEN"
-$env:GREENAPI_GROUP_ID="YOUR_GROUP_ID"
-python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" wa-poll
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" wa-poll --instance-id "YOUR_INSTANCE_ID" --token "YOUR_TOKEN" --group-id "YOUR_GROUP_ID" --dry-run
 ```
 
-## Notes
+## Scheduled job 1: Weekly poll (Saturday 20:00)
 
-You can pass padel credentials via env vars:
+Command:
 
 ```powershell
-$env:PADEL_EMAIL="you@example.com"
-$env:PADEL_PASSWORD="your_password"
-python padel_cli.py login
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-weekly-poll --group-id "YOUR_GROUP_ID" --instance-id "YOUR_INSTANCE_ID" --token "YOUR_TOKEN" --title "Padel next week"
+```
+
+Behavior:
+- Reads your reservations
+- Filters next week window: Sunday to Saturday
+- Sends poll to WhatsApp group
+
+## Scheduled job 2: Auto-book target slots (daily)
+
+Command:
+
+```powershell
+python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-auto-book --start "21:30" --end "22:30" --days-ahead 14 --players "Sivan Shavit,Sonia Buchshtab,Dany Buchshtab" --invite-email "elik@mrpinv.com"
+```
+
+Behavior:
+- Runs daily
+- Checks next 14 days
+- Targets Sun/Tue/Sat at 21:30-22:30
+- Skips dates that already have booking
+- Tries to book first available court for missing slots
+- Sends email invite for each new booking to Elik
+
+## Email setup (required for invite emails)
+
+Set SMTP env vars in hosting/runtime:
+
+```powershell
+$env:SMTP_HOST="smtp.gmail.com"
+$env:SMTP_PORT="587"
+$env:SMTP_USERNAME="your_smtp_user"
+$env:SMTP_PASSWORD="your_smtp_password"
+$env:SMTP_SENDER="your_sender@email.com"
+```
+
+## Recommended free hosting for scheduled jobs
+
+Best freemium option: **GitHub Actions** (especially for public repos).
+
+Why:
+- Built-in cron scheduling
+- Free minutes for public repositories
+- Secure secrets storage
+- No always-on laptop required
+
+### Suggested cron schedules
+
+- Weekly poll: `0 20 * * 6` (Saturday 20:00)
+- Daily auto-book: `0 6 * * *` (every day, pick your timezone handling)
+
+## Tests
+
+Run unit tests:
+
+```powershell
+pytest -q
 ```

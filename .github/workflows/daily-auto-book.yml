@@ -1,0 +1,36 @@
+name: Daily Auto Book
+
+on:
+  schedule:
+    # Daily 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  auto-book:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run auto-book job
+        env:
+          PADEL_EMAIL: ${{ secrets.PADEL_EMAIL }}
+          PADEL_PASSWORD: ${{ secrets.PADEL_PASSWORD }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_SENDER: ${{ secrets.SMTP_SENDER }}
+        run: |
+          python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-auto-book --start "21:30" --end "22:30" --days-ahead 14 --players "Sivan Shavit,Sonia Buchshtab,Dany Buchshtab" --invite-email "elik@mrpinv.com"

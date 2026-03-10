@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+.session_cookies.json
+.pytest_cache/

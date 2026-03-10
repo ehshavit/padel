@@ -1,0 +1,34 @@
+name: Weekly WhatsApp Poll
+
+on:
+  schedule:
+    # Saturday 20:00 UTC
+    - cron: "0 20 * * 6"
+  workflow_dispatch:
+
+jobs:
+  weekly-poll:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run weekly poll job
+        env:
+          PADEL_EMAIL: ${{ secrets.PADEL_EMAIL }}
+          PADEL_PASSWORD: ${{ secrets.PADEL_PASSWORD }}
+          GREENAPI_INSTANCE_ID: ${{ secrets.GREENAPI_INSTANCE_ID }}
+          GREENAPI_TOKEN: ${{ secrets.GREENAPI_TOKEN }}
+          GREENAPI_GROUP_ID: 120363325682382875
+        run: |
+          python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-weekly-poll --title "Padel next week"
