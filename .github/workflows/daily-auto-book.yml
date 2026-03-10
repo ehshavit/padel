@@ -32,5 +32,6 @@ jobs:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_SENDER: ${{ secrets.SMTP_SENDER }}
+          PADEL_SESSION_COOKIES: ${{ secrets.PADEL_SESSION_COOKIES }}
         run: |
           python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-auto-book --start "21:30" --end "22:30" --days-ahead 14 --players "Sivan Shavit,Sonia Buchshtab,Dany Buchshtab" --invite-email "elik@mrpinv.com"

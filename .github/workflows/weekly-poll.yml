@@ -30,5 +30,6 @@ jobs:
           GREENAPI_INSTANCE_ID: ${{ secrets.GREENAPI_INSTANCE_ID }}
           GREENAPI_TOKEN: ${{ secrets.GREENAPI_TOKEN }}
           GREENAPI_GROUP_ID: 120363325682382875
+          PADEL_SESSION_COOKIES: ${{ secrets.PADEL_SESSION_COOKIES }}
         run: |
           python padel_cli.py --base-url "https://app.playbypoint.com" --club-slug "rishonlezion" job-weekly-poll --title "Padel next week"

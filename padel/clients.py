@@ -1,10 +1,14 @@
+import base64
 import html
 import json
 import os
+import random
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+from curl_cffi import requests as cffi_requests
 
 DEFAULT_BASE_URL = "https://book.padelstore.co.il"
 DEFAULT_CLUB_SLUG = "hamacabiahramatgan"
@@ -16,14 +20,11 @@ class PadelClient:
     def __init__(self, base_url: str, club_slug: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.club_slug = club_slug
-        self.session = requests.Session()
+        # impersonate="chrome120" produces an authentic TLS fingerprint (JA3/JA4)
+        # that Cloudflare Bot Management trusts, unlike plain Python requests.
+        self.session = cffi_requests.Session(impersonate="chrome120")
         self.session.headers.update(
             {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/123.0.0.0 Safari/537.36"
-                ),
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             }
@@ -37,13 +38,52 @@ class PadelClient:
             return False
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        self.session.cookies = requests.utils.cookiejar_from_dict(raw)
+        self.session.cookies.update(raw)
         return True
 
     def save_cookies(self, path: str = COOKIE_FILE) -> None:
-        raw = requests.utils.dict_from_cookiejar(self.session.cookies)
+        raw = dict(self.session.cookies)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(raw, f, indent=2)
+
+    def load_cookies_from_env(self) -> bool:
+        """Load cookies from PADEL_SESSION_COOKIES env var (base64-encoded JSON).
+
+        Run `export-cookies` locally once, store the output as the GitHub Secret
+        PADEL_SESSION_COOKIES, and CI will use this to skip the login flow entirely
+        (avoiding Cloudflare's browser challenge on datacenter IPs).
+        """
+        raw_b64 = os.environ.get("PADEL_SESSION_COOKIES", "").strip()
+        if not raw_b64:
+            return False
+        try:
+            raw = json.loads(base64.b64decode(raw_b64).decode())
+            self.session.cookies.update(raw)
+            return True
+        except Exception:
+            return False
+
+    def _request_with_retry(self, method: str, url: str, retries: int = 3, **kwargs):
+        """Retry on 403/429/5xx with exponential back-off + jitter."""
+        response = None
+        for attempt in range(retries):
+            try:
+                response = self.session.request(method, url, **kwargs)
+                if response.status_code not in (403, 429) and response.status_code < 500:
+                    return response
+                if attempt < retries - 1:
+                    time.sleep(2 ** attempt + random.uniform(0, 1))
+            except Exception:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(2 ** attempt + random.uniform(0, 1))
+        return response  # Return last response; caller's raise_for_status() handles error
+
+    def _get(self, url: str, **kwargs):
+        return self._request_with_retry("GET", url, **kwargs)
+
+    def _post(self, url: str, **kwargs):
+        return self._request_with_retry("POST", url, **kwargs)
 
     def _extract_csrf_token(self, html_text: str) -> str:
         match = re.search(r'name="csrf-token" content="([^"]+)"', html_text)
@@ -53,7 +93,7 @@ class PadelClient:
 
     def login(self, email: str, password: str) -> None:
         sign_in_url = self._url("/users/sign_in")
-        response = self.session.get(sign_in_url, timeout=30)
+        response = self._get(sign_in_url, timeout=30)
         response.raise_for_status()
         csrf = self._extract_csrf_token(response.text)
 
@@ -69,12 +109,14 @@ class PadelClient:
             "X-CSRF-Token": csrf,
             "Content-Type": "application/x-www-form-urlencoded",
         }
-        post = self.session.post(sign_in_url, data=payload, headers=headers, timeout=30)
+        post = self._post(sign_in_url, data=payload, headers=headers, timeout=30)
         post.raise_for_status()
         if "/users/sign_in" in post.url:
             raise RuntimeError("Login failed (still on sign-in page). Check email/password.")
 
     def ensure_authenticated(self, email: Optional[str], password: Optional[str]) -> None:
+        if self.load_cookies_from_env():
+            return  # session cookies injected from env — skip login / Cloudflare challenge
         self.load_cookies()
         try:
             self.discover_context()
@@ -90,7 +132,7 @@ class PadelClient:
         self.save_cookies()
 
     def discover_context(self) -> Tuple[int, int]:
-        response = self.session.get(self._url(f"/book/{self.club_slug}"), timeout=30)
+        response = self._get(self._url(f"/book/{self.club_slug}"), timeout=30)
         response.raise_for_status()
         if "/account/verify_account" in response.url:
             raise RuntimeError(
@@ -116,7 +158,7 @@ class PadelClient:
 
     def get_upcoming_activity(self, facility_id: int, user_id: int) -> Any:
         params = {"user_id": user_id, "facility_id": facility_id}
-        response = self.session.get(self._url("/api/users/activity"), params=params, timeout=30)
+        response = self._get(self._url("/api/users/activity"), params=params, timeout=30)
         response.raise_for_status()
         return response.json()
 
@@ -136,7 +178,7 @@ class PadelClient:
             "sport": sport,
             "kind": kind,
         }
-        response = self.session.get(
+        response = self._get(
             self._url(f"/api/facilities/{facility_id}/available_courts"),
             params=params,
             timeout=30,
@@ -145,7 +187,7 @@ class PadelClient:
         return response.json()
 
     def list_facilities(self) -> List[Dict[str, Any]]:
-        response = self.session.get(self._url("/api/facilities"), timeout=30)
+        response = self._get(self._url("/api/facilities"), timeout=30)
         response.raise_for_status()
         data = response.json()
         if isinstance(data, dict) and isinstance(data.get("facilities"), list):
@@ -205,7 +247,7 @@ class PadelClient:
 
         errors: List[Dict[str, Any]] = []
         for path, payload in candidates:
-            response = self.session.post(
+            response = self._post(
                 self._url(path),
                 data=json.dumps(payload),
                 headers={"Content-Type": "application/json"},

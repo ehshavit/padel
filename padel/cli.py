@@ -1,10 +1,9 @@
 import argparse
+import base64
 import json
 import os
 import sys
 from typing import Any, List
-
-import requests
 
 from .clients import DEFAULT_BASE_URL, DEFAULT_CLUB_SLUG, PadelClient, WhatsAppClient, print_wa_groups
 from .jobs import auto_book_targets, fetch_reservations, send_weekly_poll
@@ -78,6 +77,13 @@ def build_parser() -> argparse.ArgumentParser:
     book.add_argument("--payment-method", default="at_counter")
     book.add_argument("--dry-run", action="store_true")
 
+    export_cookies = sub.add_parser(
+        "export-cookies",
+        help="Log in and print base64 cookies for PADEL_SESSION_COOKIES GitHub Secret",
+    )
+    export_cookies.add_argument("--email", required=False)
+    export_cookies.add_argument("--password", required=False)
+
     weekly = sub.add_parser("job-weekly-poll", help="Saturday job: send next week reservations as WhatsApp poll")
     weekly.add_argument("--instance-id", required=False)
     weekly.add_argument("--token", required=False)
@@ -108,6 +114,18 @@ def main() -> int:
     client = PadelClient(base_url=args.base_url, club_slug=args.club_slug)
 
     try:
+        if args.command == "export-cookies":
+            email, password = _credentials_from_args(args)
+            if not email or not password:
+                raise RuntimeError("Provide --email/--password or PADEL_EMAIL/PADEL_PASSWORD env vars.")
+            client.login(email=email, password=password)
+            client.save_cookies()
+            cookies_json = json.dumps(dict(client.session.cookies))
+            b64 = base64.b64encode(cookies_json.encode()).decode()
+            print(b64)
+            print("^ Copy the line above and save it as the GitHub Secret: PADEL_SESSION_COOKIES", file=sys.stderr)
+            return 0
+
         if args.command == "login":
             email, password = _credentials_from_args(args)
             if not email or not password:
@@ -222,11 +240,12 @@ def main() -> int:
         parser.print_help()
         return 1
 
-    except requests.HTTPError as e:
-        status = e.response.status_code if e.response is not None else "?"
-        body = e.response.text[:500] if e.response is not None else str(e)
-        print(f"HTTP error ({status}): {body}", file=sys.stderr)
-        return 2
     except Exception as e:
+        response = getattr(e, "response", None)
+        if response is not None:
+            status = getattr(response, "status_code", "?")
+            body = (getattr(response, "text", "") or "")[:500]
+            print(f"HTTP error ({status}): {body}", file=sys.stderr)
+            return 2
         print(f"Error: {e}", file=sys.stderr)
         return 3
